@@ -1,5 +1,17 @@
 {
   "name": "casu-paste",
   "type": "module",
-  "scripts": { "start": "bun standalone.js", "test": "bun test" }
+  "scripts": {
+    "start": "bun standalone.js",
+    "test": "bun test"
+  },
+  "description": "pastebin module for casuconsulto.click (bun/sqlite, dpaste dialect)",
+  "casu": {
+    "git": {
+      "discord_feed": "git-misc+git-projects (public non-registry; casu-gitlog misc-repos)",
+      "remote": "https://github.com/casuconsulto/casu-paste"
+    },
+    "tier": "dev",
+    "type": "service"
+  }
 }

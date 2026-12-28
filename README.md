@@ -50,15 +50,25 @@ flags in the manage list; it never blocks.
 
 ## structure
 
-- `modules/paste/manifest.js` — module declaration: hosts,
-  paths, operations, isolation, env needs. the estate
-  enumerates manifests; adapters generate from operations.
-- `modules/paste/core.js` — handler `(req, ctx)`, all dialects,
-  storage. reads no environment; ctx carries config.
+- `modules/paste/manifest.js` — module declaration for estate
+  enumeration: hosts, paths, entry, operations (mirroring the
+  casu tri-surface declaration `src/paste-operations.js`: names,
+  tiers, cli/api routes, surfaces, schemas), isolation,
+  env/secret needs, caps. adapters generate from operations.
+- `modules/paste/index.js` — estate entry: default handler
+  `(req, ctx)`, lazy-built from ctx env/db on first hit.
+- `modules/paste/core.js` — all dialects, storage. reads no
+  environment; ctx carries config.
 - `standalone.js` — thin host shim that owns env and serves
   the module alone.
 - `static/highlight.js` — self-hosted highlighting bundle.
 - `tests/paste.test.js` — `bun test`.
+
+surfaces over the same api: `casu paste
+create|list|disable|delete|doctor` (casu repo) and the casu-mcp
+`paste` module (`paste_create/list/disable/delete`; create is
+the write, manage tools operator tier, content never echoed
+beyond url + metadata).
 
 spec: `casu-paste.md` in the specs repo. not deployed;
 promotion (dns, registry, tcpbot token) is a separate call.

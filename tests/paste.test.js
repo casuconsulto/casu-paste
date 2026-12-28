@@ -22,10 +22,46 @@ const createJson = async (fields, token) => {
   return { status: r.status, body: await r.json() };
 };
 
-test("manifest declares module shape", () => {
+test("manifest declares estate enumeration shape", () => {
   expect(manifest.name).toBe("paste");
+  expect(manifest.hosts).toEqual(["paste.casuconsulto.click"]);
   expect(manifest.isolation).toBe("in-process");
-  expect(manifest.operations.map(o => o.name)).toContain("paste_create");
+  expect(manifest.entry).toBe("./index.js");
+  expect(manifest.env).toContain("PASTE_DB_PATH");
+  expect(manifest.secrets).toContain("PASTE_PASSCODE");
+  expect(manifest.caps.content_bytes).toBe(2 * 1024 * 1024);
+  // operations mirror the casu tri-surface declaration:
+  // dotted names, tiers, cli/api routes, surfaces, schemas.
+  expect(manifest.operations.map(o => o.name)).toEqual(
+    ["paste.create", "paste.list", "paste.disable",
+     "paste.delete", "paste.doctor"]);
+  expect(manifest.operations.map(o => o.tier)).toEqual(
+    ["write", "operator", "operator", "operator", "read"]);
+  for (const op of manifest.operations) {
+    expect(op.description.length).toBeGreaterThan(80);
+    expect(op.cli.verb[0]).toBe("paste");
+    expect(op.api.method).toBeTruthy();
+    expect(op.input_schema.type).toBe("object");
+    expect(op.result_schema.type).toBe("object");
+  }
+  const doctor = manifest.operations.at(-1);
+  expect(doctor.surfaces).toEqual(["cli", "api"]); // not an mcp tool
+});
+
+test("estate entry handler (req, ctx) serves from ctx only", async () => {
+  const { default: entry } = await import("../modules/paste/index.js");
+  const ctxDb = openDb(":memory:");
+  const tok = createToken(ctxDb, "tacitus", ["create", "manage"]);
+  const ctx = { db: ctxDb, env: { PASTE_BASE_URL: BASE },
+    highlightJs: "//hl" };
+  const fd = new FormData();
+  fd.set("content", "via estate entry"); fd.set("format", "json");
+  const r = await entry(req("/api/", { method: "POST", body: fd,
+    headers: { authorization: `Bearer ${tok}` } }), ctx);
+  expect(r.status).toBe(200);
+  const body = await r.json();
+  expect(body.url).toStartWith(BASE + "/");
+  expect(await (await entry(req("/healthz"), ctx)).text()).toBe("ok\n");
 });
 
 test("dpaste dialect: create url default, json, quoted default", async () => {
