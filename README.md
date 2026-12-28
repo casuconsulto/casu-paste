@@ -1,0 +1,64 @@
+# casu-paste
+
+pastebin module for casuconsulto.click. javascript/bun, sqlite
+(wal). speaks the dpaste api dialect natively, with hastebin and
+ix shims, so existing paste clients work by host swap plus an
+auth header. creation is token/session-gated; reading is public
+by link.
+
+## run
+
+standalone, before the one-process estate folds it in:
+
+```sh
+bun standalone.js --mint-token tcpbot create     # prints token once
+PASTE_PASSCODE=... bun standalone.js --port 8150
+```
+
+env: `PASTE_DB_PATH` (default `./paste.db`), `PASTE_BASE_URL`,
+`PASTE_PASSCODE` (web login), `PORT`.
+
+## use
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" \
+  -F 'content=<-' -F 'lexer=bash' -F 'expires=604800' \
+  https://paste.casuconsulto.click/api/
+```
+
+`POST /api/` fields: `content` (required), `lexer`/`syntax`,
+`filename` (infers lexer), `expires` (`onetime` | `never` |
+3600/86400/604800/2592000/7776000) or `expiry_days`, `format`
+(`url` default, `json`, `default` quoted), plus extensions
+`title`, `slug`, `burn=1`. default expiry 90d. caps: 2mb
+content, 200-char title.
+
+shims: hastebin `POST /documents` → `{"key"}`, `GET
+/documents/<id>`, `GET /raw/<id>`; ix `POST /` multipart `f:1`,
+`read:1=1` burns. manage: `GET /api/pastes`,
+`PATCH`/`DELETE /api/pastes/<id>` (manage scope; disable serves
+410, delete purges body, ids/slugs never reused).
+
+reads: `GET /<id-or-slug>` rendered with line numbers and
+self-hosted syntax highlighting, `GET /<id-or-slug>/raw` plain
+text. burn pastes serve once to a non-creator, then purge.
+
+tokens are scoped (`create`, `manage`), hashed at rest,
+revocable in the `api_tokens` table. secret-shaped content
+(private keys, known token shapes) warns in `warnings[]` and
+flags in the manage list; it never blocks.
+
+## structure
+
+- `modules/paste/manifest.js` — module declaration: hosts,
+  paths, operations, isolation, env needs. the estate
+  enumerates manifests; adapters generate from operations.
+- `modules/paste/core.js` — handler `(req, ctx)`, all dialects,
+  storage. reads no environment; ctx carries config.
+- `standalone.js` — thin host shim that owns env and serves
+  the module alone.
+- `static/highlight.js` — self-hosted highlighting bundle.
+- `tests/paste.test.js` — `bun test`.
+
+spec: `casu-paste.md` in the specs repo. not deployed;
+promotion (dns, registry, tcpbot token) is a separate call.

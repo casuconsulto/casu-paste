@@ -1,0 +1,5 @@
+{
+  "name": "casu-paste",
+  "type": "module",
+  "scripts": { "start": "bun standalone.js", "test": "bun test" }
+}
