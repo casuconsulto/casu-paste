@@ -62,6 +62,8 @@ flags in the manage list; it never blocks.
 - `standalone.js` — thin host shim that owns env and serves
   the module alone.
 - `static/highlight.js` — self-hosted highlighting bundle.
+- `static/og.png` — og identity 1200x630 (generic, never paste content).
+- `static/fallback.html` — static fallback, same copy, not deployed.
 - `tests/paste.test.js` — `bun test`.
 
 surfaces over the same api: `casu paste
