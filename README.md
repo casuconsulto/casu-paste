@@ -70,5 +70,13 @@ create|list|disable|delete|doctor` (casu repo) and the casu-mcp
 the write, manage tools operator tier, content never echoed
 beyond url + metadata).
 
-spec: `casu-paste.md` in the specs repo. not deployed;
-promotion (dns, registry, tcpbot token) is a separate call.
+spec: `casu-paste.md` in the specs repo. promoted 2026-12-28:
+paste.casuconsulto.click serves this module inside the one-process
+bun estate (host_dispatch manifest in deploy-budget
+router/modules/paste), registry + driver manifest in deploy-budget,
+og identity at /og.png (1200x630, generic — paste views never
+unfurl title/content). tokens: tcpbot create-only, tacitus
+create+manage, minted on the box into mode-600 env files, hashed
+at rest here. rollback: remove the paste manifest from the estate
+enumeration / revert the host-router unit; the sqlite store under
+/home/ubuntu/paste/data stays put either way.

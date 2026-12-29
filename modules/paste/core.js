@@ -1,13 +1,15 @@
 // casu paste core: dpaste-dialect create, hastebin/ix shims,
-// rendered/raw reads, manage json. handler(req, ctx) — ctx.env
-// carries config, ctx.dbPath the sqlite file. no process.env
-// reads here; the host shim owns the environment.
+// rendered/raw reads, manage json. handler(req, ctx) — ctx.vars
+// carries config (estate partition), ctx.highlightJs/ctx.ogPng
+// the self-hosted assets, ctx.deployToken the driver nonce.
+// tenant code never reads the process environment; the host
+// (estate module host or standalone shim) owns it.
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const LANGUAGES = new Set(["text","bash","c","cpp","csharp","css","diff","go","html","java","javascript","json","kotlin","lua","markdown","php","python","ruby","rust","sql","swift","toml","typescript","xml","yaml"]);
 const EXT = { js:"javascript", mjs:"javascript", ts:"typescript", py:"python", rb:"ruby", sh:"bash", zsh:"bash", md:"markdown", yml:"yaml", h:"c", hpp:"cpp", cs:"csharp", kt:"kotlin", rs:"rust" };
-export const RESERVED = new Set(["raw","api","login","healthz","robots.txt","documents","static","favicon.ico","paste","manage","new","admin"]);
+export const RESERVED = new Set(["raw","api","login","healthz","robots.txt","documents","static","favicon.ico","paste","manage","new","admin","og.png",".deploy-token"]);
 const EXPIRY = new Set([3600,86400,604800,2592000,7776000]);
 const MAX_BODY = 2*1024*1024, MAX_TITLE = 200;
 const B62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -53,7 +55,11 @@ function newId(db) {
   }
 }
 
-export function makeHandler({ db, baseUrl = "https://paste.casuconsulto.click", passcode = null, now = () => Date.now() }) {
+export function makeHandler({ db, baseUrl = "https://paste.casuconsulto.click", passcode = null, passcodeHash = null, now = () => Date.now() }) {
+  // passcodeHash (sha256 hex, estate CASU_UI_PASSCODE_HASH shape)
+  // wins over plain passcode; session derives from the hash so
+  // the plain passcode never needs to exist server-side.
+  const sessionSecret = passcodeHash || (passcode ? sha(passcode) : null);
   const rate = new Map(); // key -> [timestamps], create only
   const rateOk = key => {
     const t = now(), hits = (rate.get(key) || []).filter(x => t - x < 60000);
@@ -69,11 +75,11 @@ export function makeHandler({ db, baseUrl = "https://paste.casuconsulto.click", 
         return { name: row.name, scopes: row.scopes.split(",") };
       return null;
     }
-    if (passcode) {
+    if (sessionSecret) {
       const cookie = req.headers.get("cookie") || "";
       const m = cookie.match(/paste_session=([0-9a-f]+)/);
       if (m) {
-        const want = sha("session:" + passcode);
+        const want = sha("session:" + sessionSecret);
         if (m[1].length === want.length && timingSafeEqual(Buffer.from(m[1]), Buffer.from(want)))
           return { name: "oz", scopes: ["create","manage"] };
       }
@@ -202,6 +208,13 @@ export function makeHandler({ db, baseUrl = "https://paste.casuconsulto.click", 
     const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta property="og:type" content="website"><meta property="og:title" content="paste">
+<meta property="og:description" content="paste.casuconsulto.click — text in, link out">
+<meta property="og:url" content="${baseUrl}/"><meta property="og:image" content="${baseUrl}/og.png">
+<meta property="og:image:alt" content="paste — paste.casuconsulto.click">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="paste">
+<meta name="twitter:description" content="paste.casuconsulto.click — text in, link out">
+<meta name="twitter:image" content="${baseUrl}/og.png"><link rel="canonical" href="${baseUrl}/">
 <title>paste</title><style>
 body{font-family:ui-monospace,monospace;margin:0;background:#111;color:#ddd}
 header{display:flex;gap:1em;flex-wrap:wrap;padding:.6em 1em;border-bottom:1px solid #333;font-size:.85em}
@@ -241,6 +254,15 @@ pre{margin:0;padding:1em .5em;flex:1} .tok-k{color:#f9c} .tok-s{color:#9d9} .tok
 <p><button type="submit">log in</button></p></form>`;
     return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>paste</title>
+<meta name="description" content="paste.casuconsulto.click — text in, link out. creation is oz/tacitus-only; reading is public by link.">
+<meta property="og:type" content="website"><meta property="og:title" content="paste">
+<meta property="og:description" content="paste.casuconsulto.click — text in, link out">
+<meta property="og:url" content="${baseUrl}/"><meta property="og:image" content="${baseUrl}/og.png">
+<meta property="og:image:alt" content="paste — paste.casuconsulto.click">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="paste">
+<meta name="twitter:description" content="paste.casuconsulto.click — text in, link out">
+<meta name="twitter:image" content="${baseUrl}/og.png"><link rel="canonical" href="${baseUrl}/">
 <style>body{font-family:ui-monospace,monospace;background:#111;color:#ddd;margin:1em;max-width:60em}
 input,textarea,select,button{background:#1a1a1a;color:#ddd;border:1px solid #444;padding:.4em}</style>
 </head><body><h1>paste</h1>${inner}</body></html>`,
@@ -254,6 +276,12 @@ input,textarea,select,button{background:#1a1a1a;color:#ddd;border:1px solid #444
     const method = req.method;
 
     if (path === "/healthz") return text("ok\n");
+    if (path === "/.deploy-token" && ctx.deployToken)
+      return text(ctx.deployToken, 200, { "cache-control": "no-store" });
+    if (path === "/og.png" && ctx.ogPng)
+      return new Response(ctx.ogPng, { headers: {
+        "content-type": "image/png", ...baseHeaders,
+        "cache-control": "public, max-age=86400" } });
     if (path === "/robots.txt") return text("User-agent: *\nDisallow: /\n");
     if (path === "/static/highlight.js")
       return new Response(ctx.highlightJs || "", { headers: { "content-type": "text/javascript", ...baseHeaders, "cache-control": "public, max-age=86400" } });
@@ -261,9 +289,12 @@ input,textarea,select,button{background:#1a1a1a;color:#ddd;border:1px solid #444
     if (path === "/" && method === "POST") return handleCreate(req, "ix");
     if (path === "/login" && method === "POST") {
       const form = await req.formData().catch(() => null);
-      if (passcode && form?.get("passcode") === passcode)
+      const given = form?.get("passcode");
+      if (sessionSecret && typeof given === "string"
+          && sha(given).length === sessionSecret.length
+          && timingSafeEqual(Buffer.from(sha(given)), Buffer.from(sessionSecret)))
         return new Response(null, { status: 303, headers: {
-          location: "/", "set-cookie": `paste_session=${sha("session:" + passcode)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=2592000` } });
+          location: "/", "set-cookie": `paste_session=${sha("session:" + sessionSecret)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=2592000` } });
       return text("no\n", 401);
     }
     if ((path === "/api/" || path === "/api") && method === "POST") return handleCreate(req, "dpaste");

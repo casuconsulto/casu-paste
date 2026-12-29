@@ -27,8 +27,10 @@ test("manifest declares estate enumeration shape", () => {
   expect(manifest.hosts).toEqual(["paste.casuconsulto.click"]);
   expect(manifest.isolation).toBe("in-process");
   expect(manifest.entry).toBe("./index.js");
-  expect(manifest.env).toContain("PASTE_DB_PATH");
-  expect(manifest.secrets).toContain("PASTE_PASSCODE");
+  expect(manifest.host_dispatch).toBe(true);
+  expect(manifest.cap_mb).toBe(12);
+  expect(manifest.env_needs.map(n => n.name)).toContain("PASTE_DB_PATH");
+  expect(manifest.env_needs.find(n => n.name === "PASTE_PASSCODE_HASH").secret).toBe(true);
   expect(manifest.caps.content_bytes).toBe(2 * 1024 * 1024);
   // operations mirror the casu tri-surface declaration:
   // dotted names, tiers, cli/api routes, surfaces, schemas.
@@ -196,4 +198,31 @@ test("view count, no ip stored; healthz; login session", async () => {
   const cookie = login.headers.get("set-cookie").split(";")[0];
   const home = await (await handler(req("/", { headers: { cookie } }), {})).text();
   expect(home).toContain("textarea");
+});
+
+test("estate ctx.vars partition, og identity, deploy token", async () => {
+  const { default: entry } = await import("../modules/paste/index.js");
+  const ctxDb = openDb(":memory:");
+  const tok = createToken(ctxDb, "tacitus", ["create", "manage"]);
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const tokenFile = `${os.tmpdir()}/paste-deploy-token-test`;
+  fs.writeFileSync(tokenFile, "paste-testnonce\n");
+  const ctx = { db: ctxDb, vars: { PASTE_BASE_URL: BASE,
+    DEPLOY_TOKEN_FILE: tokenFile } };
+  const home = await (await entry(req("/"), ctx)).text();
+  expect(home).toContain('og:image" content="' + BASE + '/og.png"');
+  expect(home).toContain('og:image:width" content="1200"');
+  const og = await entry(req("/og.png"), ctx);
+  expect(og.status).toBe(200);
+  expect(og.headers.get("content-type")).toBe("image/png");
+  expect((await og.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+  expect(await (await entry(req("/.deploy-token"), ctx)).text())
+    .toBe("paste-testnonce\n");
+  const hl = await entry(req("/static/highlight.js"), ctx);
+  expect((await hl.text()).length).toBeGreaterThan(100);
+  const fd = new FormData(); fd.set("content", "vars ctx");
+  const r = await entry(req("/api/", { method: "POST", body: fd,
+    headers: { authorization: `Bearer ${tok}` } }), ctx);
+  expect(r.status).toBe(200);
 });
