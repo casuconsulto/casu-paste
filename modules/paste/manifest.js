@@ -12,7 +12,7 @@ export default {
   entry: "./index.js",
   hosts: ["paste.casuconsulto.click"],
   host_dispatch: true,
-  paths: ["/", "/api/", "/api/pastes", "/documents", "/raw", "/healthz", "/og.png"],
+  paths: ["/", "/api/", "/api/pastes", "/documents", "/raw", "/healthz", "/og.png", "/auth/"],
   isolation: "in-process",
   handler_style: "native",
   cap_mb: 12,
@@ -25,13 +25,13 @@ export default {
       PASTE_BASE_URL: "https://paste.casuconsulto.click",
       DEPLOY_TOKEN_FILE: "/home/ubuntu/paste/.deploy-token" } } },
   env_needs: [
-    { name: "PASTE_PASSCODE_HASH", secret: true, required: true, source: "env_file" },
+    { name: "AUTH_CLIENT_PASTE_SECRET", secret: true, required: true, source: "env_file" },
     { name: "PASTE_DB_PATH", secret: false, required: true, source: "vars" },
     { name: "PASTE_BASE_URL", secret: false, required: true, source: "vars" },
     { name: "DEPLOY_TOKEN_FILE", secret: false, required: true, source: "vars" },
   ],
   caps: { content_bytes: 2 * 1024 * 1024, title_chars: 200 },
-  notes: "dpaste dialect native, hastebin/ix shims, burn, scoped tokens; estate module, prod env only.",
+  notes: "dpaste dialect native, hastebin/ix shims, burn, scoped tokens; estate module, prod env only. auth: unified-auth oidc (paste client), paste:pastes:create/manage; api tokens stay, public read by link stays.",
   operations: [
     {
       "name": "paste.create",

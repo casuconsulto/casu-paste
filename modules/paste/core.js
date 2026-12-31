@@ -4,12 +4,21 @@
 // the self-hosted assets, ctx.deployToken the driver nonce.
 // tenant code never reads the process environment; the host
 // (estate module host or standalone shim) owns it.
+//
+// auth is unified-auth oidc-lite (slice 2): web create needs
+// paste:pastes:create, manage/list/disable/delete need
+// paste:pastes:manage, property session 24h. the passcode
+// form and paste_session cookie are gone — never accepted.
+// scoped api tokens (tcpbot create-only, tacitus manage)
+// stay as the agent lane; public read by link stays.
 import { Database } from "bun:sqlite";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { beginLogin, csrfOk, endSession, handleCallback,
+  liveSession, oidcConfig, requireScope } from "./oidc.js";
 
 export const LANGUAGES = new Set(["text","bash","c","cpp","csharp","css","diff","go","html","java","javascript","json","kotlin","lua","markdown","php","python","ruby","rust","sql","swift","toml","typescript","xml","yaml"]);
 const EXT = { js:"javascript", mjs:"javascript", ts:"typescript", py:"python", rb:"ruby", sh:"bash", zsh:"bash", md:"markdown", yml:"yaml", h:"c", hpp:"cpp", cs:"csharp", kt:"kotlin", rs:"rust" };
-export const RESERVED = new Set(["raw","api","login","healthz","robots.txt","documents","static","favicon.ico","paste","manage","new","admin","og.png",".deploy-token"]);
+export const RESERVED = new Set(["raw","api","login","auth","healthz","robots.txt","documents","static","favicon.ico","paste","manage","new","admin","og.png",".deploy-token"]);
 const EXPIRY = new Set([3600,86400,604800,2592000,7776000]);
 const MAX_BODY = 2*1024*1024, MAX_TITLE = 200;
 const B62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -55,11 +64,18 @@ function newId(db) {
   }
 }
 
-export function makeHandler({ db, baseUrl = "https://paste.casuconsulto.click", passcode = null, passcodeHash = null, now = () => Date.now() }) {
-  // passcodeHash (sha256 hex, estate CASU_UI_PASSCODE_HASH shape)
-  // wins over plain passcode; session derives from the hash so
-  // the plain passcode never needs to exist server-side.
-  const sessionSecret = passcodeHash || (passcode ? sha(passcode) : null);
+export function makeHandler({ db, baseUrl = "https://paste.casuconsulto.click", oidcSecret = null, oidcSessionFile = null, oidcIssuer = null, now = () => Date.now() }) {
+  const oidc = oidcConfig(
+    { vars: { AUTH_CLIENT_PASTE_SECRET: oidcSecret,
+        ...(oidcIssuer ? { AUTH_ISSUER: oidcIssuer } : {}) },
+      dataDir: oidcSessionFile
+        ? oidcSessionFile.replace(/\/[^/]+$/, "") : null },
+    { clientId: "paste",
+      secretVar: "AUTH_CLIENT_PASTE_SECRET",
+      redirectUri: "https://paste.casuconsulto.click/auth/callback",
+      scopes: ["paste:pastes:create", "paste:pastes:manage"],
+      cookie: "__Host-paste_session",
+      ...(oidcSessionFile ? { sessionFile: oidcSessionFile } : {}) });
   const rate = new Map(); // key -> [timestamps], create only
   const rateOk = key => {
     const t = now(), hits = (rate.get(key) || []).filter(x => t - x < 60000);
@@ -67,25 +83,31 @@ export function makeHandler({ db, baseUrl = "https://paste.casuconsulto.click", 
     return hits.length <= 60;
   };
 
-  function auth(req) {
+  // bearer api token (agent lane) or oidc property session.
+  // session scopes map onto the token scope names so can()
+  // is one check for both lanes.
+  function auth(req, session) {
     const h = req.headers.get("authorization") || "";
     if (h.startsWith("Bearer ")) {
       const row = db.query("SELECT * FROM api_tokens WHERE hash=?").get(sha(h.slice(7)));
       if (row && !row.revoked_at && (!row.expires_at || row.expires_at > now()))
-        return { name: row.name, scopes: row.scopes.split(",") };
+        return { name: row.name, scopes: row.scopes.split(","), via: "token" };
       return null;
     }
-    if (sessionSecret) {
-      const cookie = req.headers.get("cookie") || "";
-      const m = cookie.match(/paste_session=([0-9a-f]+)/);
-      if (m) {
-        const want = sha("session:" + sessionSecret);
-        if (m[1].length === want.length && timingSafeEqual(Buffer.from(m[1]), Buffer.from(want)))
-          return { name: "oz", scopes: ["create","manage"] };
-      }
+    if (session) {
+      const scopes = [];
+      if (requireScope(session, "paste:pastes:create")) scopes.push("create");
+      if (requireScope(session, "paste:pastes:manage")) scopes.push("manage");
+      return { name: session.username || session.principal_id,
+        principal_id: session.principal_id, scopes,
+        csrf: session.csrf, via: "session", session };
     }
     return null;
   }
+  // csrf binds session mutations only; bearer tokens are
+  // not ambient. fields = parsed form/json body if any.
+  const csrfGate = (req, a, fields = {}) =>
+    !a || a.via !== "session" || csrfOk(req, a.session, fields);
   const can = (a, scope) => a && (a.scopes.includes(scope) || a.scopes.includes("manage") && scope === "create");
 
   const baseHeaders = {
@@ -104,7 +126,7 @@ export function makeHandler({ db, baseUrl = "https://paste.casuconsulto.click", 
     return db.query("SELECT * FROM pastes WHERE id=? OR slug=?").get(key, key);
   }
   // returns {row} or {response}; handles expiry/disable/delete/burn/view-count
-  function readPaste(key, req, { countView = true } = {}) {
+  function readPaste(key, req, a, { countView = true } = {}) {
     const row = resolve(key);
     if (!row) return { response: text("not found\n", 404) };
     const t = now();
@@ -113,7 +135,6 @@ export function makeHandler({ db, baseUrl = "https://paste.casuconsulto.click", 
         db.query("UPDATE pastes SET body=NULL WHERE id=?").run(row.id);
       return { response: text("gone\n", 410) };
     }
-    const a = auth(req);
     const isCreator = a && a.name === row.creator;
     if (countView && !isCreator)
       db.query("UPDATE pastes SET view_count=view_count+1, last_viewed_at=? WHERE id=?").run(t, row.id);
@@ -159,9 +180,11 @@ export function makeHandler({ db, baseUrl = "https://paste.casuconsulto.click", 
     return { expiresAt: now() + secs * 1000, burn };
   }
 
-  async function handleCreate(req, dialect) {
-    const a = auth(req);
+  async function handleCreate(req, dialect, a, audit) {
     if (!can(a, "create")) return err("unauthorized", 401, dialect === "dpaste" ? null : "json");
+    if (dialect !== "dpaste" && !csrfGate(req, a))
+      return err("csrf check failed", 403, "json");
+    audit?.(`paste create principal_id=${a.principal_id || a.name}`);
     const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
     if (!rateOk(a.name) || !rateOk("ip:" + ip)) return err("rate limited", 429, "json");
 
@@ -173,6 +196,8 @@ export function makeHandler({ db, baseUrl = "https://paste.casuconsulto.click", 
     const form = await req.formData().catch(() => null);
     if (!form) return err("expected form data", 400, "json");
     const f = Object.fromEntries([...form.entries()].map(([k, v]) => [k, typeof v === "string" ? v : ""]));
+    if (!csrfGate(req, a, f))
+      return err("csrf check failed", 403, "json");
     if (dialect === "ix") {
       const file = form.get("f:1");
       const content = typeof file === "string" ? file : file ? await file.text() : "";
@@ -235,10 +260,10 @@ pre{margin:0;padding:1em .5em;flex:1} .tok-k{color:#f9c} .tok-s{color:#9d9} .tok
     }});
   }
 
-  function renderHome(req) {
-    const a = auth(req);
-    const inner = a ? `
+  function renderHome(a) {
+    const inner = can(a, "create") ? `
 <form method="post" action="/api/">
+<input type="hidden" name="csrf" value="${esc(a.csrf || "")}">
 <p><input name="title" maxlength="200" placeholder="title" style="width:100%"></p>
 <p><textarea name="content" rows="18" required style="width:100%"></textarea></p>
 <p><label>language <input name="lexer" value="text"></label>
@@ -249,9 +274,7 @@ pre{margin:0;padding:1em .5em;flex:1} .tok-k{color:#f9c} .tok-s{color:#9d9} .tok
 <option value="onetime">burn after read</option></select></label>
 <label>slug <input name="slug"></label></p>
 <p><button type="submit">paste</button></p></form>`
-    : `<form method="post" action="/login">
-<p><label>passcode <input type="password" name="passcode" autocomplete="current-password"></label></p>
-<p><button type="submit">log in</button></p></form>`;
+    : `<p>signed in as ${esc(a?.name || "")} — no paste create scope.</p>`;
     return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>paste</title>
 <meta name="description" content="paste.casuconsulto.click — text in, link out. creation is oz/tacitus-only; reading is public by link.">
@@ -285,39 +308,66 @@ input,textarea,select,button{background:#1a1a1a;color:#ddd;border:1px solid #444
     if (path === "/robots.txt") return text("User-agent: *\nDisallow: /\n");
     if (path === "/static/highlight.js")
       return new Response(ctx.highlightJs || "", { headers: { "content-type": "text/javascript", ...baseHeaders, "cache-control": "public, max-age=86400" } });
-    if (path === "/" && method === "GET") return renderHome(req);
-    if (path === "/" && method === "POST") return handleCreate(req, "ix");
-    if (path === "/login" && method === "POST") {
+    if (path === "/auth/callback" && method === "GET")
+      return handleCallback(req, ctx, oidc);
+    if (path === "/auth/login" && method === "GET")
+      return beginLogin(oidc, { returnTo: "/" });
+    const session = await liveSession(req, ctx, oidc);
+    const a = auth(req, session);
+    const audit = (msg) => ctx.log?.(msg);
+    if (path === "/auth/logout" && method === "POST") {
       const form = await req.formData().catch(() => null);
-      const given = form?.get("passcode");
-      if (sessionSecret && typeof given === "string"
-          && sha(given).length === sessionSecret.length
-          && timingSafeEqual(Buffer.from(sha(given)), Buffer.from(sessionSecret)))
-        return new Response(null, { status: 303, headers: {
-          location: "/", "set-cookie": `paste_session=${sha("session:" + sessionSecret)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=2592000` } });
-      return text("no\n", 401);
+      if (!csrfGate(req, a,
+          { csrf: form?.get("csrf") || "" }))
+        return err("csrf check failed", 403, "json");
+      const res = endSession(req, oidc, "/");
+      const headers = new Headers(res.headers);
+      headers.append("set-cookie",
+        "paste_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0");
+      return new Response(null, { status: 303, headers });
     }
-    if ((path === "/api/" || path === "/api") && method === "POST") return handleCreate(req, "dpaste");
-    if (path === "/documents" && method === "POST") return handleCreate(req, "hastebin");
+    if (path === "/" && method === "GET") {
+      if (!session) return beginLogin(oidc, { returnTo: "/" });
+      return renderHome(a);
+    }
+    if (path === "/" && method === "POST") return handleCreate(req, "ix", a, audit);
+    if (path === "/login" && method === "POST")
+      return text("passcode login retired; sign in at /auth/login\n", 410);
+    if (path === "/login" && method === "GET")
+      return beginLogin(oidc, { returnTo: "/" });
+    if ((path === "/api/" || path === "/api") && method === "POST") return handleCreate(req, "dpaste", a, audit);
+    if (path === "/documents" && method === "POST") return handleCreate(req, "hastebin", a, audit);
 
     if (path === "/api/pastes" && method === "GET") {
-      const a = auth(req);
-      if (!can(a, "manage")) return err("unauthorized", 401, "json");
+      if (!can(a, "manage")) {
+        if (session) audit("paste scope-denied paste:pastes:manage "
+          + `principal_id=${session.principal_id}`);
+        return err("unauthorized", session ? 403 : 401, "json");
+      }
       const rows = db.query(`SELECT id,slug,title,language,created_at,expires_at,burn,disabled_at,deleted_at,creator,view_count,last_viewed_at,secret_flag
                              FROM pastes ORDER BY created_at DESC LIMIT 200`).all();
       return json({ pastes: rows });
     }
     const manage = path.match(/^\/api\/pastes\/([^/]+)$/);
     if (manage && (method === "PATCH" || method === "DELETE")) {
-      const a = auth(req);
-      if (!can(a, "manage")) return err("unauthorized", 401, "json");
+      if (!can(a, "manage")) {
+        if (session) audit("paste scope-denied paste:pastes:manage "
+          + `principal_id=${session.principal_id}`);
+        return err("unauthorized", session ? 403 : 401, "json");
+      }
       const row = resolve(manage[1]);
       if (!row) return err("not found", 404, "json");
+      audit(`paste ${method === "DELETE" ? "delete" : "manage"} `
+        + `${row.id} principal_id=${a.principal_id || a.name}`);
       if (method === "DELETE") {
+        if (!csrfGate(req, a))
+          return err("csrf check failed", 403, "json");
         db.query("UPDATE pastes SET body=NULL, deleted_at=? WHERE id=?").run(now(), row.id);
         return json({ id: row.id, deleted: true });
       }
       const body = await req.json().catch(() => ({}));
+      if (!csrfGate(req, a, body))
+        return err("csrf check failed", 403, "json");
       if (body.disabled === true)
         db.query("UPDATE pastes SET disabled_at=? WHERE id=?").run(now(), row.id);
       if (typeof body.title === "string") {
@@ -329,12 +379,12 @@ input,textarea,select,button{background:#1a1a1a;color:#ddd;border:1px solid #444
 
     const doc = path.match(/^\/documents\/([^/]+)$/);
     if (doc && method === "GET") {
-      const r = readPaste(doc[1], req);
+      const r = readPaste(doc[1], req, a);
       return r.response || json({ data: r.row.body, key: r.row.id });
     }
     const raw = path.match(/^\/(?:raw\/)?([^/]+)\/raw$/) || path.match(/^\/raw\/([^/]+)$/);
     if (raw && method === "GET") {
-      const r = readPaste(raw[1], req);
+      const r = readPaste(raw[1], req, a);
       if (r.response) return r.response;
       const name = (r.row.slug || r.row.title || r.row.id).replace(/[^\w.-]+/g, "-");
       return text(r.row.body, 200, { "content-disposition": `inline; filename="${name}.txt"` });
@@ -342,7 +392,7 @@ input,textarea,select,button{background:#1a1a1a;color:#ddd;border:1px solid #444
     const view = path.match(/^\/([^/]+)$/);
     if (view && method === "GET") {
       if (RESERVED.has(view[1])) return text("not found\n", 404);
-      const r = readPaste(view[1], req);
+      const r = readPaste(view[1], req, a);
       return r.response || renderView(r.row);
     }
     return text("not found\n", 404);

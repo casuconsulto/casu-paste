@@ -12,11 +12,12 @@ standalone, before the one-process estate folds it in:
 
 ```sh
 bun standalone.js --mint-token tcpbot create     # prints token once
-PASTE_PASSCODE=... bun standalone.js --port 8150
+AUTH_CLIENT_PASTE_SECRET=... bun standalone.js --port 8150
 ```
 
 env: `PASTE_DB_PATH` (default `./paste.db`), `PASTE_BASE_URL`,
-`PASTE_PASSCODE` (web login), `PORT`.
+`AUTH_CLIENT_PASTE_SECRET` (unified-auth oidc client secret;
+web login redirects to auth.casuconsulto.click), `PORT`.
 
 ## use
 

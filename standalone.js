@@ -22,7 +22,7 @@ const highlightJs = await Bun.file(new URL("./static/highlight.js", import.meta.
 const handler = makeHandler({
   db,
   baseUrl: process.env.PASTE_BASE_URL || `http://localhost:${port}`,
-  passcode: process.env.PASTE_PASSCODE || null,
+  oidcSecret: process.env.AUTH_CLIENT_PASTE_SECRET || null,
 });
 
 Bun.serve({ port, fetch: req => handler(req, { env: {}, highlightJs }) });

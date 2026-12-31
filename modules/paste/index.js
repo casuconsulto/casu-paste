@@ -20,7 +20,8 @@ export default async function handler(req, ctx = {}) {
   const env = ctx.vars || ctx.env || {};
   const dbPath = ctx.dbPath || env.PASTE_DB_PATH
     || (ctx.dataDir ? path.join(ctx.dataDir, "paste.db") : "./paste.db");
-  const key = ctx.db ? null : dbPath;
+  const key = ctx.db ? null
+    : dbPath + "|" + (env.AUTH_CLIENT_PASTE_SECRET ? "s" : "-");
   if (!cached || cached.key !== key || cached.db !== (ctx.db || null)) {
     cached = {
       key, db: ctx.db || null,
@@ -28,8 +29,13 @@ export default async function handler(req, ctx = {}) {
         db: ctx.db || openDb(dbPath),
         baseUrl: ctx.baseUrl || env.PASTE_BASE_URL ||
           "https://paste.casuconsulto.click",
-        passcode: ctx.passcode || env.PASTE_PASSCODE || null,
-        passcodeHash: ctx.passcodeHash || env.PASTE_PASSCODE_HASH || null,
+        oidcSecret: env.AUTH_CLIENT_PASTE_SECRET || null,
+        oidcIssuer: env.AUTH_ISSUER || null,
+        oidcSessionFile: ctx.dataDir
+          ? path.join(ctx.dataDir, "oidc-sessions.json")
+          : dbPath === ":memory:" ? null
+          : path.join(path.dirname(dbPath),
+              "oidc-sessions.json"),
         now: ctx.now,
       }),
     };
